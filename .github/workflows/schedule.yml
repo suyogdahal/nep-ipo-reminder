@@ -21,19 +21,12 @@ jobs:
         with:
           persist-credentials: true
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install uv
-        run: pip install uv
+      - uses: Swatinem/rust-cache@v2
 
-      - name: Install dependencies
-        run: |
-          uv venv .venv
-          source .venv/bin/activate
-          uv sync
-          uv run playwright install --with-deps chromium
+      - name: Build
+        run: cargo build --release --locked
 
       - name: Run pipeline
         env:
@@ -48,9 +41,9 @@ jobs:
           DEDUPE_SALT: ${{ secrets.DEDUPE_SALT }}
         run: |
           if [[ "${{ github.event.inputs.dev_mode }}" == "true" ]]; then
-            uv run python pipeline.py --verbose --dev
+            ./target/release/nep-ipo-reminder --verbose --dev
           else
-            uv run python pipeline.py --verbose
+            ./target/release/nep-ipo-reminder --verbose
           fi
 
       - name: Commit ledger updates
