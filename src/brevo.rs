@@ -54,7 +54,12 @@ pub async fn fetch_brevo_contacts(
             &format!("Fetched {batch_len} contacts (offset={offset})."),
             verbose,
         );
-        emails.extend(body.contacts.into_iter().filter_map(|c| c.email));
+        emails.extend(
+            body.contacts
+                .into_iter()
+                .filter_map(|c| c.email)
+                .filter(|email| !email.trim().is_empty()),
+        );
         if batch_len < PAGE_LIMIT {
             break;
         }
@@ -93,7 +98,7 @@ mod tests {
                         .join(",");
                     format!(r#"{{"contacts":[{contacts}]}}"#)
                 } else {
-                    r#"{"contacts":[{"email":"b@test.com"}]}"#.to_string()
+                    r#"{"contacts":[{"email":null},{"email":""},{"email":"   "},{"email":"b@test.com"}]}"#.to_string()
                 };
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",

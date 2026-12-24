@@ -16,25 +16,52 @@ pub fn ics_escape(value: &str) -> String {
         .replace('\n', "\\n")
 }
 
-/// Fold long content lines at 70 characters with CRLF + single space continuation.
+/// Fold long content lines to at most `limit` UTF-8 octets per line,
+/// using CRLF + single space continuation per RFC 5545.
 pub fn fold_ics(ics: &str, limit: usize) -> String {
     let mut folded = Vec::new();
     for line in ics.split("\r\n") {
-        let chars: Vec<char> = line.chars().collect();
-        if chars.len() <= limit {
+        if line.len() <= limit {
             folded.push(line.to_string());
             continue;
         }
-        let mut remaining = &chars[..];
-        while remaining.len() > limit {
-            folded.push(remaining[..limit].iter().collect());
-            remaining = &remaining[limit..];
+        let mut rest = line;
+        let mut is_first = true;
+        while !rest.is_empty() {
+            let max_bytes = if is_first {
+                limit
+            } else {
+                limit.saturating_sub(1)
+            }
+            .max(1);
+            let mut split_at = 0;
+            for (idx, ch) in rest.char_indices() {
+                let next = idx + ch.len_utf8();
+                if next > max_bytes {
+                    break;
+                }
+                split_at = next;
+            }
+            if split_at == 0 {
+                // Ensure forward progress if a single character exceeds max_bytes.
+                split_at = rest.chars().next().map_or(0, char::len_utf8);
+            }
+            let (chunk, tail) = rest.split_at(split_at);
+            if is_first {
+                folded.push(chunk.to_string());
+                is_first = false;
+            } else {
+                folded.push(format!(" {chunk}"));
+            }
+            rest = tail;
         }
-        let mut cont = String::from(" ");
-        cont.extend(remaining.iter());
-        folded.push(cont);
     }
     folded.join("\r\n")
+}
+
+pub fn parse_closing_date(closing_date: &str) -> Result<NaiveDate> {
+    NaiveDate::parse_from_str(closing_date, "%Y-%m-%d")
+        .with_context(|| format!("Invalid Closing Date: {closing_date}"))
 }
 
 pub fn build_ics(
@@ -45,8 +72,7 @@ pub fn build_ics(
     organizer_name: &str,
 ) -> Result<String> {
     let nepal_tz = FixedOffset::east_opt(NEPAL_OFFSET_SECS).expect("valid offset");
-    let closing = NaiveDate::parse_from_str(&row.closing_date, "%Y-%m-%d")
-        .with_context(|| format!("Invalid Closing Date: {}", row.closing_date))?;
+    let closing = parse_closing_date(&row.closing_date)?;
     let start_local = nepal_tz
         .from_local_datetime(&closing.and_hms_opt(9, 0, 0).expect("valid time"))
         .single()
@@ -140,5 +166,44 @@ mod tests {
         assert_eq!(lines[1], format!(" {}", "x".repeat(10)));
         assert_eq!(lines[2].len(), 70);
         assert_eq!(lines[3], format!(" {}", "y".repeat(5)));
+    }
+
+    #[test]
+    fn folds_multiple_continuations_and_utf8_boundaries() {
+        let long = "a".repeat(160);
+        let folded = fold_ics(&long, 70);
+        let lines: Vec<&str> = folded.split("\r\n").collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].len(), 70);
+        assert!(lines[1].starts_with(' '));
+        assert_eq!(lines[1].len(), 70);
+        assert!(lines[2].starts_with(' '));
+        assert_eq!(folded.replace("\r\n ", ""), long);
+
+        // En-dash is 3 UTF-8 bytes; must not be split across lines.
+        let multibyte = format!("{}–{}", "a".repeat(68), "b".repeat(10));
+        let folded_mb = fold_ics(&multibyte, 70);
+        let mb_lines: Vec<&str> = folded_mb.split("\r\n").collect();
+        assert!(mb_lines.iter().all(|line| line.len() <= 70));
+        assert_eq!(mb_lines[0].len(), 68);
+        assert!(mb_lines[1].starts_with(" –"));
+        assert_eq!(folded_mb.replace("\r\n ", ""), multibyte);
+    }
+
+    #[test]
+    fn build_ics_folds_long_attendee_line() {
+        let recipient = "first.last.middle@somevery-long-domain.example.com";
+        let ics = build_ics(
+            &sample_row(),
+            "HFIL|2026-02-05",
+            recipient,
+            "sender@example.com",
+            "Sender",
+        )
+        .unwrap();
+        assert!(ics.split("\r\n").all(|line| line.len() <= FOLD_LIMIT));
+        let unfolded = ics.replace("\r\n ", "");
+        assert!(unfolded.contains(&format!("ATTENDEE;CN={recipient};")));
+        assert!(unfolded.contains(&format!("mailto:{recipient}")));
     }
 }

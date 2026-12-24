@@ -144,20 +144,33 @@ async fn run_pipeline(cli: &Cli, cfg: &Config) -> Result<()> {
             );
             continue;
         }
+        if let Err(err) = ics::parse_closing_date(&row.closing_date) {
+            log(&format!("Skipping {issue_id}: {err}"), cli.verbose);
+            continue;
+        }
 
         let subject = email::subject_for(row);
         let body = email::body_for(row);
         let html = email::html_for(row);
 
         for recipient in &emails {
-            let ics = ics::build_ics(
+            let ics = match ics::build_ics(
                 row,
                 &issue_id,
                 recipient,
                 &cfg.sender_email,
                 &cfg.sender_name,
-            )?;
-            maybe_dump_ics(&ics, cli.dump_ics)?;
+            ) {
+                Ok(ics) => ics,
+                Err(err) => {
+                    failed_count += 1;
+                    eprintln!("Failed to build ICS for {recipient} for {issue_id}: {err}");
+                    continue;
+                }
+            };
+            if let Err(err) = maybe_dump_ics(&ics, cli.dump_ics) {
+                eprintln!("Failed to dump ICS for {issue_id}: {err}");
+            }
 
             let key = ledger::dedupe_key(&cfg.dedupe_salt, recipient, &issue_id);
             if !(cli.dev || cli.force_send)
@@ -168,7 +181,7 @@ async fn run_pipeline(cli: &Cli, cfg: &Config) -> Result<()> {
                 continue;
             }
 
-            let message = email::build_message(
+            let message = match email::build_message(
                 &cfg.sender_email,
                 &cfg.sender_name,
                 recipient,
@@ -176,7 +189,14 @@ async fn run_pipeline(cli: &Cli, cfg: &Config) -> Result<()> {
                 &body,
                 &html,
                 &ics,
-            )?;
+            ) {
+                Ok(msg) => msg,
+                Err(err) => {
+                    failed_count += 1;
+                    eprintln!("Failed to build message for {recipient} for {issue_id}: {err}");
+                    continue;
+                }
+            };
             match transport.send(message).await {
                 Ok(_) => {
                     if !cli.dev {
@@ -201,7 +221,7 @@ async fn run_pipeline(cli: &Cli, cfg: &Config) -> Result<()> {
 
     log(&format!("Sent {sent_count} emails."), cli.verbose);
     if failed_count > 0 {
-        eprintln!("{failed_count} email(s) failed.");
+        anyhow::bail!("{failed_count} email(s) failed.");
     }
     Ok(())
 }
